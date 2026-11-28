@@ -201,43 +201,34 @@ Layout (GPT, UEFI):
 > 8 GiB of swap is plenty with 16 GB of RAM. Make it 17 GiB instead if you plan to set up
 > hibernation later.
 
-Run fdisk:
+First wipe any old partition table and filesystem signatures so you start clean:
 
 ```bash
-# fdisk /dev/sda
+# wipefs -a /dev/sda
 ```
 
-Type the following (each line is one entry, then press Enter):
+Then run cfdisk. The `-z` flag starts with an empty partition table:
 
-```
-g                 # new empty GPT partition table (wipes the old one)
-
-n                 # new partition 1
-1
-<Enter>           # default first sector
-+1G
-t                 # change type
-uefi              # (alias for "EFI System")
-
-n                 # new partition 2
-2
-<Enter>
-+8G
-t
-2
-swap              # (alias for "Linux swap")
-
-n                 # new partition 3
-3
-<Enter>
-<Enter>           # use the rest of the disk
-                  # type defaults to "Linux filesystem" – nothing to change
-
-p                 # print the table to double-check
-w                 # write it and exit
+```bash
+# cfdisk -z /dev/sda
 ```
 
-If fdisk says an old signature exists and asks whether to remove it, answer **Y**.
+cfdisk is a menu-driven program. Use **↑/↓** to pick a row (a partition or "Free space"),
+**←/→** to pick a button at the bottom (`[ New ]`, `[ Type ]`, `[ Write ]` …), and **Enter**
+to press it.
+
+1. **Select label type:** choose **`gpt`**.
+2. **EFI partition:** with "Free space" highlighted, choose `[ New ]`, type `1G`, press Enter.
+   Then choose `[ Type ]` and pick **EFI System**.
+3. **Swap partition:** press **↓** to highlight "Free space", choose `[ New ]`, type `8G`,
+   press Enter. Then choose `[ Type ]` and pick **Linux swap**.
+4. **Root partition:** press **↓** to highlight "Free space", choose `[ New ]` and press Enter
+   to accept the default size (the rest of the disk). The type defaults to
+   **Linux filesystem**, so there is nothing to change.
+5. **Double-check** that the table matches the layout above (`/dev/sda1` EFI System,
+   `/dev/sda2` Linux swap, `/dev/sda3` Linux filesystem).
+6. Choose `[ Write ]`, type **`yes`** and press Enter.
+7. Choose `[ Quit ]`.
 
 ---
 
