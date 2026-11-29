@@ -566,18 +566,7 @@ UUID=<UUID_OF_SDA3>                        /             ext4    defaults,noatim
 ## 14. System tools and services
 
 ```bash
-# emerge --ask \
-    app-admin/sysklogd \
-    sys-process/cronie \
-    net-misc/chrony \
-    net-misc/networkmanager \
-    sys-fs/dosfstools \
-    sys-fs/e2fsprogs \
-    app-shells/bash-completion \
-    app-admin/sudo \
-    sys-apps/mlocate \
-    app-editors/vim \
-    dev-vcs/git
+# emerge --ask app-admin/sysklogd sys-process/cronie net-misc/chrony net-misc/networkmanager sys-fs/dosfstools sys-fs/e2fsprogs app-shells/bash-completion app-admin/sudo sys-apps/mlocate app-editors/vim dev-vcs/git
 ```
 
 Turn on the services:
@@ -679,13 +668,7 @@ Do this from your user account with `sudo`.
 ### Xorg
 
 ```bash
-$ sudo emerge --ask \
-    x11-base/xorg-server \
-    x11-apps/xinit \
-    x11-apps/xauth \
-    x11-apps/xrandr \
-    x11-apps/setxkbmap \
-    x11-apps/xinput
+$ sudo emerge --ask x11-base/xorg-server x11-apps/xinit x11-apps/xauth x11-apps/xrandr x11-apps/setxkbmap x11-apps/xinput
 ```
 
 With `VIDEO_CARDS="intel"`, Xorg uses the built-in **modesetting** driver with glamor, which is
@@ -694,12 +677,7 @@ the right choice for UHD 620. Don't install `xf86-video-intel`.
 ### Fonts
 
 ```bash
-$ sudo emerge --ask \
-    media-fonts/noto \
-    media-fonts/noto-emoji \
-    media-fonts/dejavu \
-    media-fonts/liberation-fonts \
-    media-fonts/fontawesome
+$ sudo emerge --ask media-fonts/noto media-fonts/noto-emoji media-fonts/dejavu media-fonts/liberation-fonts media-fonts/fontawesome
 ```
 
 ### Audio (PipeWire)
@@ -716,17 +694,7 @@ On OpenRC, PipeWire runs per user and gets started from the i3 config with
 ### Small useful tools
 
 ```bash
-$ sudo emerge --ask \
-    x11-terms/alacritty \
-    media-gfx/feh \
-    x11-misc/picom \
-    x11-misc/dunst \
-    app-misc/brightnessctl \
-    x11-misc/xss-lock \
-    x11-misc/i3lock \
-    media-gfx/maim \
-    x11-misc/xclip \
-    x11-themes/papirus-icon-theme
+$ sudo emerge --ask x11-terms/alacritty media-gfx/feh x11-misc/picom x11-misc/dunst app-misc/brightnessctl x11-misc/xss-lock x11-misc/i3lock media-gfx/maim x11-misc/xclip x11-themes/papirus-icon-theme
 ```
 
 - **alacritty** – terminal (i3 needs one)
