@@ -1,9 +1,12 @@
 # stupidgentoo
 
-A step-by-step guide to installing Gentoo Linux from the **minimal install CD** on a
-**Dell Latitude 3390 (2-in-1)**, then setting up a lightweight desktop:
+A step-by-step guide to installing a **slim, low-memory, gaming-ready** Gentoo Linux from the
+**minimal install CD** on a **Dell Latitude 3390 (2-in-1)**, then setting up a lightweight desktop:
 
-**ly** (display manager) → **i3** (window manager) → **polybar** (bar) → **rofi** (launcher) → **firefox** (browser)
+**ly** (display manager) → **i3** (window manager) → **polybar** (bar) → **rofi** (launcher) → **firefox** (browser) → **Steam**
+
+…or, if you'd rather have a traditional desktop, an **optional XFCE** setup instead of (or next
+to) i3.
 
 | Hardware | Value |
 |---|---|
@@ -17,12 +20,15 @@ A step-by-step guide to installing Gentoo Linux from the **minimal install CD** 
 Choices made in this guide (all standard Gentoo options):
 
 - **Init system:** OpenRC
-- **Profile:** `default/linux/amd64/23.0/desktop`
+- **Profile:** `default/linux/amd64/23.0/desktop` (multilib, which Steam needs)
 - **Kernel:** `sys-kernel/gentoo-kernel-bin` (prebuilt distribution kernel, no manual config needed)
 - **Bootloader:** GRUB (UEFI)
 - **Binary packages:** the official Gentoo binhost is enabled to cut compile time a lot
-- **Networking:** NetworkManager
+- **Networking:** **iwd** (Wi-Fi, with its own built-in DHCP) – much lighter than NetworkManager + wpa_supplicant
+- **Swap:** **zram** (compressed swap in RAM) first, the disk swap partition only as a fallback
 - **Audio:** PipeWire
+- **Terminal:** xterm (a fraction of the memory of GPU terminals like alacritty)
+- **Gaming:** Mesa Vulkan (ANV), GameMode, MangoHud, Steam + Proton
 
 > ⚠️ **This erases everything on `/dev/sda`.** Back up anything you care about first.
 > Commands prefixed with `#` are run as root; `$` means run as your normal user.
@@ -46,18 +52,23 @@ Choices made in this guide (all standard Gentoo options):
 12. [Firmware, microcode and kernel](#12-firmware-microcode-and-kernel)
 13. [fstab](#13-fstab)
 14. [System tools and services](#14-system-tools-and-services)
-15. [Users and sudo](#15-users-and-sudo)
-16. [Bootloader (GRUB)](#16-bootloader-grub)
-17. [Reboot into Gentoo](#17-reboot-into-gentoo)
-18. [Desktop: Xorg, fonts, audio](#18-desktop-xorg-fonts-audio)
-19. [Install i3](#19-install-i3)
-20. [Install polybar](#20-install-polybar)
-21. [Install rofi](#21-install-rofi)
-22. [Install firefox](#22-install-firefox)
-23. [Install ly](#23-install-ly)
-24. [Laptop extras](#24-laptop-extras)
-25. [Troubleshooting](#25-troubleshooting)
-26. [Keeping it updated](#26-keeping-it-updated)
+15. [Networking with iwd](#15-networking-with-iwd)
+16. [Trim memory use](#16-trim-memory-use)
+17. [Users and sudo](#17-users-and-sudo)
+18. [Bootloader (GRUB)](#18-bootloader-grub)
+19. [Reboot into Gentoo](#19-reboot-into-gentoo)
+20. [Desktop: Xorg, fonts, audio](#20-desktop-xorg-fonts-audio)
+21. [Install i3](#21-install-i3)
+22. [Install polybar](#22-install-polybar)
+23. [Install rofi](#23-install-rofi)
+24. [(Optional) XFCE desktop](#24-optional-xfce-desktop)
+25. [Install firefox](#25-install-firefox)
+26. [Install ly](#26-install-ly)
+27. [Gaming tweaks](#27-gaming-tweaks)
+28. [Install Steam](#28-install-steam)
+29. [Laptop extras](#29-laptop-extras)
+30. [Troubleshooting](#30-troubleshooting)
+31. [Keeping it updated](#31-keeping-it-updated)
 
 ---
 
@@ -180,6 +191,9 @@ Or by hand with wpa_supplicant:
 # ping -c 3 gentoo.org
 ```
 
+> wpa_supplicant is only used on the live CD. The installed system uses **iwd** instead
+> (set up in [step 15](#15-networking-with-iwd)).
+
 Sync the clock (stage3 signature checks and TLS need the right time):
 
 ```bash
@@ -195,11 +209,12 @@ Layout (GPT, UEFI):
 | Partition | Size | Type | Filesystem | Mount point |
 |---|---|---|---|---|
 | `/dev/sda1` | 1 GiB | EFI System | FAT32 | `/efi` |
-| `/dev/sda2` | 8 GiB | Linux swap | swap | – |
+| `/dev/sda2` | 4 GiB | Linux swap | swap | – |
 | `/dev/sda3` | rest of disk | Linux filesystem | ext4 | `/` |
 
-> 8 GiB of swap is plenty with 16 GB of RAM. Make it 17 GiB instead if you plan to set up
-> hibernation later.
+> The main swap in this guide is **zram** (compressed RAM, set up in
+> [step 16](#16-trim-memory-use)). The disk swap is just a low-priority safety net, so 4 GiB is
+> plenty. Make it 17 GiB instead if you plan to set up hibernation later.
 
 First wipe any old partition table and filesystem signatures so you start clean:
 
@@ -220,7 +235,7 @@ to press it.
 1. **Select label type:** choose **`gpt`**.
 2. **EFI partition:** with "Free space" highlighted, choose `[ New ]`, type `1G`, press Enter.
    Then choose `[ Type ]` and pick **EFI System**.
-3. **Swap partition:** press **↓** to highlight "Free space", choose `[ New ]`, type `8G`,
+3. **Swap partition:** press **↓** to highlight "Free space", choose `[ New ]`, type `4G`,
    press Enter. Then choose `[ Type ]` and pick **Linux swap**.
 4. **Root partition:** press **↓** to highlight "Free space", choose `[ New ]` and press Enter
    to accept the default size (the rest of the disk). The type defaults to
@@ -251,7 +266,7 @@ to press it.
 ## 7. Install the stage3 tarball
 
 Use the **desktop OpenRC** stage3. It already has the desktop profile and many desktop USE
-flags set.
+flags set, and it's **multilib** (32-bit libraries can be built), which Steam needs.
 
 ```bash
 # cd /mnt/gentoo
@@ -312,8 +327,17 @@ VIDEO_CARDS="intel"
 INPUT_DEVICES="libinput"
 
 # --- Global USE flags ---
-# Desktop profile already turns on X, alsa, dbus, elogind, etc.
-USE="X elogind dbus pipewire pulseaudio networkmanager -wayland -gnome -kde -systemd"
+# The desktop profile already turns on X, alsa, dbus, elogind, etc.
+# The "-" flags strip out things this laptop doesn't use, so fewer daemons and
+# libraries get pulled in (less RAM, less disk, shorter updates):
+#   -networkmanager   we use iwd instead
+#   -cups             no printing daemon (remove the "-" if you need to print)
+#   -qt5 -qt6         nothing in this guide needs Qt
+#   -wayland          this is an X11 setup
+#   -gnome -kde -plasma -systemd   not used
+#   -doc -handbook -test           no docs/test suites
+# vulkan              Mesa's Intel Vulkan driver (ANV), needed for Proton/DXVK games
+USE="X elogind dbus pipewire pulseaudio vulkan -networkmanager -cups -qt5 -qt6 -wayland -gnome -kde -plasma -systemd -doc -handbook -test"
 
 # --- Licenses ---
 # Free software plus redistributable firmware (needed for linux-firmware).
@@ -327,8 +351,10 @@ L10N="en en-US"
 LC_MESSAGES=C.UTF-8
 ```
 
-> Leaving out `-wayland` is fine if you might try Sway or Hyprland later. It's here to keep
-> builds smaller because this is an X11/i3 setup.
+> **Trade-off:** the binhost's packages are built with the desktop profile's default USE flags.
+> Every flag you turn off makes a few more packages compile from source instead of downloading.
+> The flags above are a good middle ground. If you'd rather never compile, delete the `-cups
+> -qt5 -qt6 -doc -handbook -test` part.
 
 ---
 
@@ -410,12 +436,14 @@ Set up the binpkg signing keyring:
 # eselect profile list
 ```
 
-Make sure `default/linux/amd64/23.0/desktop` (**not** the `systemd` or `gnome`/`plasma`
-variants) has the `*`. If it doesn't, set it by number:
+Make sure `default/linux/amd64/23.0/desktop` (**not** the `systemd`, `gnome`/`plasma` or
+`no-multilib` variants) has the `*`. If it doesn't, set it by number:
 
 ```bash
 # eselect profile set <NUMBER>
 ```
+
+> Don't pick a `no-multilib` profile: Steam needs 32-bit libraries.
 
 ### Set CPU-specific flags
 
@@ -430,7 +458,8 @@ variants) has the `*`. If it doesn't, set it by number:
 # emerge --ask --verbose --update --deep --newuse @world
 ```
 
-With the binhost this usually takes minutes, not hours. Afterwards:
+With the binhost this usually takes minutes, not hours. Afterwards, clean out anything the
+trimmed USE flags made unnecessary:
 
 ```bash
 # emerge --ask --depclean
@@ -510,6 +539,11 @@ C.UTF8 UTF-8
 > `sof-firmware` doesn't hurt, and it's needed if the audio ever comes up through the SOF
 > driver instead of plain HDA.
 
+*(Optional, saves ~400 MB of disk)* only keep the firmware this laptop needs by enabling
+`savedconfig` for linux-firmware. See
+<https://wiki.gentoo.org/wiki/Linux_firmware#Savedconfig>. Skip it if you're not sure – it
+doesn't affect RAM.
+
 ### installkernel (generates the initramfs and updates GRUB on every kernel install)
 
 ```bash
@@ -520,8 +554,10 @@ C.UTF8 UTF-8
 ### The kernel
 
 `gentoo-kernel-bin` is a prebuilt, fully modular kernel with sensible defaults. It supports
-all the 3390's hardware (i915, iwlwifi/ath10k, touchscreen, touchpad, sensors) without manual
-configuration.
+all the 3390's hardware (i915, iwlwifi/ath10k, touchscreen, touchpad, sensors), plus zram,
+everything iwd needs, and the `ntsync`/`futex_waitv` features Proton uses – without manual
+configuration. Because it's modular, only the drivers your hardware actually uses get loaded
+into RAM.
 
 ```bash
 # emerge --ask sys-kernel/gentoo-kernel-bin
@@ -552,11 +588,17 @@ Get the UUIDs:
 ```
 
 ```
-# <fs>                                     <mountpoint>  <type>  <opts>              <dump> <pass>
-UUID=<UUID_OF_SDA1>                        /efi          vfat    umask=0077          0      2
-UUID=<UUID_OF_SDA2>                        none          swap    sw                  0      0
-UUID=<UUID_OF_SDA3>                        /             ext4    defaults,noatime    0      1
+# <fs>                                     <mountpoint>  <type>  <opts>                          <dump> <pass>
+UUID=<UUID_OF_SDA1>                        /efi          vfat    umask=0077                      0      2
+UUID=<UUID_OF_SDA2>                        none          swap    sw,pri=10                       0      0
+UUID=<UUID_OF_SDA3>                        /             ext4    defaults,noatime,commit=60      0      1
+tmpfs                                      /tmp          tmpfs   rw,nosuid,nodev,size=2G,mode=1777  0   0
 ```
+
+- `pri=10` gives the disk swap a **lower** priority than zram (which gets 100), so it's only
+  used if zram fills up.
+- `noatime,commit=60` cuts down on SSD writes.
+- `/tmp` on tmpfs only uses RAM for what's actually in it; `size=2G` is a cap, not a reservation.
 
 > Shortcut to append the UUIDs without retyping them, then fix up the lines in nano:
 > `blkid -s UUID -o value /dev/sda1 >> /etc/fstab` (repeat for sda2/sda3).
@@ -565,8 +607,11 @@ UUID=<UUID_OF_SDA3>                        /             ext4    defaults,noatim
 
 ## 14. System tools and services
 
+Only the essentials. (`mlocate` and its nightly indexing cron job, and NetworkManager, are
+deliberately left out.)
+
 ```bash
-# emerge --ask app-admin/sysklogd sys-process/cronie net-misc/chrony net-misc/networkmanager sys-fs/dosfstools sys-fs/e2fsprogs app-shells/bash-completion app-admin/sudo sys-apps/mlocate app-editors/vim dev-vcs/git
+# emerge --ask app-admin/sysklogd sys-process/cronie net-misc/chrony sys-fs/dosfstools sys-fs/e2fsprogs app-shells/bash-completion app-admin/sudo app-editors/vim dev-vcs/git app-admin/ps_mem
 ```
 
 Turn on the services:
@@ -575,7 +620,6 @@ Turn on the services:
 # rc-update add sysklogd default
 # rc-update add cronie default
 # rc-update add chronyd default
-# rc-update add NetworkManager default
 # rc-update add elogind boot
 # rc-update add dbus default
 ```
@@ -591,7 +635,174 @@ Set the root password:
 
 ---
 
-## 15. Users and sudo
+## 15. Networking with iwd
+
+[iwd](https://wiki.gentoo.org/wiki/Iwd) is Intel's wireless daemon. It replaces both
+NetworkManager **and** wpa_supplicant, and has a built-in DHCP client, so one small daemon
+(~5 MB of RAM) does everything. NetworkManager + wpa_supplicant + dhcp is usually 30–50 MB.
+
+### Install
+
+```bash
+# emerge --ask net-wireless/iwd net-dns/openresolv
+```
+
+`openresolv` provides the `resolvconf` command, which iwd uses to write `/etc/resolv.conf`.
+
+### Configure
+
+```bash
+# mkdir -p /etc/iwd
+# nano /etc/iwd/main.conf
+```
+
+```ini
+[General]
+# Let iwd handle DHCP and IP addresses itself (no dhcpcd needed for Wi-Fi)
+EnableNetworkConfiguration=true
+
+[Network]
+# Write DNS servers through openresolv (there's no systemd-resolved on OpenRC)
+NameResolvingService=resolvconf
+EnableIPv6=true
+```
+
+### Enable the service
+
+```bash
+# rc-update add iwd default
+```
+
+> Make sure nothing else is fighting over Wi-Fi: don't enable `wpa_supplicant`, `dhcpcd` (for
+> Wi-Fi), or `NetworkManager`. Check with `rc-update show | grep -Ei 'wpa|dhcp|network'`.
+
+### *(Optional)* Ethernet / USB tethering
+
+iwd only handles Wi-Fi. If you also plug in Ethernet or tether a phone over USB, use dhcpcd
+for **wired interfaces only**:
+
+```bash
+# emerge --ask net-misc/dhcpcd
+# echo "denyinterfaces wlan*" >> /etc/dhcpcd.conf
+# rc-update add dhcpcd default
+```
+
+### Using iwd (after you reboot)
+
+iwd names the Wi-Fi interface **`wlan0`**.
+
+```bash
+$ iwctl device list                        # shows wlan0
+$ iwctl station wlan0 scan
+$ iwctl station wlan0 get-networks
+$ iwctl station wlan0 connect "<SSID>"     # asks for the passphrase
+$ iwctl station wlan0 show                 # connection status
+$ iwctl known-networks list                # saved networks (auto-connect)
+```
+
+Or just run `iwctl` for an interactive prompt with tab completion. Saved networks live in
+`/var/lib/iwd/`.
+
+> Your user needs to be in the `wheel` group (set up in step 17) to talk to iwd without sudo.
+
+---
+
+## 16. Trim memory use
+
+### zram swap (compressed RAM)
+
+zram makes a swap device that lives in RAM but is compressed (usually 3–4×). When memory gets
+tight, the kernel compresses idle pages instead of writing them to the SSD, which is far
+faster and kinder to the disk. It's the single best memory win on this laptop, especially
+with Steam + Firefox open at once.
+
+Create a start script:
+
+```bash
+# nano /etc/local.d/zram.start
+```
+
+```bash
+#!/bin/sh
+# 8 GiB of zram swap, compressed with zstd, at a higher priority than the disk swap
+modprobe zram num_devices=1
+echo zstd > /sys/block/zram0/comp_algorithm
+echo 8G   > /sys/block/zram0/disksize
+mkswap /dev/zram0 >/dev/null
+swapon -p 100 /dev/zram0
+```
+
+And a stop script:
+
+```bash
+# nano /etc/local.d/zram.stop
+```
+
+```bash
+#!/bin/sh
+swapoff /dev/zram0 2>/dev/null
+echo 1 > /sys/block/zram0/reset 2>/dev/null
+```
+
+```bash
+# chmod +x /etc/local.d/zram.start /etc/local.d/zram.stop
+# rc-update add local default
+```
+
+### sysctl tuning
+
+```bash
+# nano /etc/sysctl.d/99-stupidgentoo.conf
+```
+
+```ini
+# Swapping to zram is cheap, so let the kernel use it more eagerly and keep
+# more RAM free for the page cache and games.
+vm.swappiness = 100
+# Don't read ahead when swapping in from zram (it isn't a spinning disk)
+vm.page-cluster = 0
+```
+
+> zswap (a different compressed-swap feature) should be off so it doesn't double-compress in
+> front of zram. That's done with `zswap.enabled=0` on the kernel command line in step 27.
+
+OpenRC's `sysctl` service (already in the boot runlevel) applies this at every boot.
+
+### Fewer text consoles
+
+Each `agetty` login prompt is its own process. Keep `tty1` (your rescue login) and `tty2`
+(for now – ly takes it over in step 26), and turn off the rest:
+
+```bash
+# nano /etc/inittab
+```
+
+Comment out `c3` through `c6`:
+
+```
+c1:12345:respawn:/sbin/agetty 38400 tty1 linux
+c2:2345:respawn:/sbin/agetty 38400 tty2 linux
+#c3:2345:respawn:/sbin/agetty 38400 tty3 linux
+#c4:2345:respawn:/sbin/agetty 38400 tty4 linux
+#c5:2345:respawn:/sbin/agetty 38400 tty5 linux
+#c6:2345:respawn:/sbin/agetty 38400 tty6 linux
+```
+
+### Checking memory use later
+
+```bash
+$ free -h                  # zram shows up under Swap
+$ swapon --show            # zram0 (prio 100) and sda2 (prio 10)
+$ zramctl                  # how well zram is compressing
+$ sudo ps_mem | tail -20   # the biggest programs, counting shared memory properly
+$ rc-status                # every running service – disable what you don't use
+```
+
+A freshly booted i3 desktop from this guide should sit around **250–350 MB** used.
+
+---
+
+## 17. Users and sudo
 
 ```bash
 # useradd -m -G users,wheel,audio,video,input,usb,plugdev -s /bin/bash dakota
@@ -612,7 +823,7 @@ Uncomment this line:
 
 ---
 
-## 16. Bootloader (GRUB)
+## 18. Bootloader (GRUB)
 
 ```bash
 # emerge --ask --noreplace sys-boot/grub sys-boot/efibootmgr
@@ -637,7 +848,7 @@ the dracut initramfs automatically.)
 
 ---
 
-## 17. Reboot into Gentoo
+## 19. Reboot into Gentoo
 
 ```bash
 # exit                           # leave the chroot
@@ -650,18 +861,26 @@ the dracut initramfs automatically.)
 Remove the USB stick when the screen goes black. If GRUB doesn't show up, press **F12** and
 pick **gentoo** (or the SSD's UEFI entry).
 
-Log in as **dakota** at the text console and connect to Wi-Fi:
+Log in as **dakota** at the text console and connect to Wi-Fi with iwd:
 
 ```bash
-$ nmtui                 # "Activate a connection" → pick your network
+$ iwctl station wlan0 scan
+$ iwctl station wlan0 get-networks
+$ iwctl station wlan0 connect "<SSID>"
 $ ping -c 3 gentoo.org
+```
+
+Check that zram is active:
+
+```bash
+$ swapon --show
 ```
 
 🎉 You now have a working base Gentoo system. Everything below is the desktop.
 
 ---
 
-## 18. Desktop: Xorg, fonts, audio
+## 20. Desktop: Xorg, fonts, audio
 
 Do this from your user account with `sudo`.
 
@@ -677,8 +896,11 @@ the right choice for UHD 620. Don't install `xf86-video-intel`.
 ### Fonts
 
 ```bash
-$ sudo emerge --ask media-fonts/noto media-fonts/noto-emoji media-fonts/dejavu media-fonts/liberation-fonts media-fonts/fontawesome
+$ sudo emerge --ask media-fonts/noto media-fonts/dejavu media-fonts/liberation-fonts media-fonts/fontawesome
 ```
+
+> `noto-emoji` was dropped to save space. Add `media-fonts/noto-emoji` back if you want color
+> emoji in Firefox.
 
 ### Audio (PipeWire)
 
@@ -694,17 +916,42 @@ On OpenRC, PipeWire runs per user and gets started from the i3 config with
 ### Small useful tools
 
 ```bash
-$ sudo emerge --ask x11-terms/alacritty media-gfx/feh x11-misc/picom x11-misc/dunst app-misc/brightnessctl x11-misc/xss-lock x11-misc/i3lock media-gfx/maim x11-misc/xclip x11-themes/papirus-icon-theme
+$ sudo emerge --ask x11-terms/xterm media-gfx/feh x11-misc/dunst app-misc/brightnessctl x11-misc/xss-lock x11-misc/i3lock media-gfx/maim x11-misc/xclip x11-themes/papirus-icon-theme
 ```
 
-- **alacritty** – terminal (i3 needs one)
+- **xterm** – terminal (i3 needs one). Uses ~5–10 MB vs ~50+ MB for alacritty/kitty.
 - **feh** – wallpaper
-- **picom** – compositor (no screen tearing, transparency)
 - **dunst** – notifications
 - **brightnessctl** – screen brightness keys
 - **i3lock / xss-lock** – lock the screen on suspend
 - **maim / xclip** – screenshots
 - **papirus-icon-theme** – icons for rofi
+
+> **No compositor by default.** picom costs RAM and adds input lag in games. If you see screen
+> tearing in videos, install `x11-misc/picom` and add `exec --no-startup-id picom -b
+> --unredir-if-possible` to the i3 config (`--unredir-if-possible` turns it off for fullscreen
+> games).
+
+### Make xterm look decent
+
+```bash
+$ nano ~/.Xresources
+```
+
+```
+XTerm*faceName:        Noto Sans Mono
+XTerm*faceSize:        11
+XTerm*background:      #1e1e2e
+XTerm*foreground:      #cdd6f4
+XTerm*cursorColor:     #f5e0dc
+XTerm*saveLines:       5000
+XTerm*scrollBar:       false
+XTerm*selectToClipboard: true
+XTerm*termName:        xterm-256color
+XTerm*metaSendsEscape: true
+```
+
+The i3 config below loads this with `xrdb`.
 
 ### Touchpad tap-to-click
 
@@ -728,7 +975,9 @@ The touchscreen also works through libinput with no extra configuration.
 
 ---
 
-## 19. Install i3
+## 21. Install i3
+
+> Only want XFCE? Skip steps 21–23 and go to [step 24](#24-optional-xfce-desktop).
 
 ```bash
 $ sudo emerge --ask x11-wm/i3
@@ -763,6 +1012,13 @@ Replace the dmenu binding with rofi:
 $ sed -i 's|^bindsym \$mod+d exec.*|bindsym $mod+d exec --no-startup-id rofi -show drun|' ~/.config/i3/config
 ```
 
+The default config also starts `nm-applet` and binds `$mod+Return` to `i3-sensible-terminal`.
+Remove both so they don't conflict with the lines below:
+
+```bash
+$ sed -i '/nm-applet/d; /i3-sensible-terminal/d' ~/.config/i3/config
+```
+
 Then add this to the **end** of `~/.config/i3/config`:
 
 ```bash
@@ -772,11 +1028,12 @@ Then add this to the **end** of `~/.config/i3/config`:
 font pango:Noto Sans 10
 
 # Terminal
-bindsym $mod+Return exec alacritty
+bindsym $mod+Return exec xterm
 
 # Launchers
 bindsym $mod+Tab exec --no-startup-id rofi -show window
 bindsym $mod+b exec firefox
+bindsym $mod+g exec steam
 
 # Gaps / borders
 gaps inner 6
@@ -784,11 +1041,16 @@ gaps outer 2
 default_border pixel 2
 default_floating_border pixel 2
 
+# Steam: keep it on workspace 9, float its pop-up windows,
+# and put games fullscreen on workspace 10
+assign [class="^steam$"] 9
+for_window [class="^steam$" title="^(Friends List|Steam Settings|Properties|Screenshot Manager)"] floating enable
+for_window [class="^steam_app_"] move to workspace 10, fullscreen enable
+
 # Autostart
+exec --no-startup-id xrdb -merge ~/.Xresources
 exec --no-startup-id gentoo-pipewire-launcher restart
 exec --no-startup-id dunst
-exec --no-startup-id picom -b
-exec --no-startup-id nm-applet
 exec --no-startup-id xss-lock --transfer-sleep-lock -- i3lock -n -c 1e1e2e
 exec_always --no-startup-id feh --bg-fill ~/Pictures/wallpaper.jpg
 exec_always --no-startup-id ~/.config/polybar/launch.sh
@@ -808,6 +1070,9 @@ bindsym Print exec --no-startup-id maim -s | xclip -selection clipboard -t image
 
 # Lock
 bindsym $mod+Escape exec --no-startup-id i3lock -c 1e1e2e
+
+# Wi-Fi menu (iwd) in a terminal
+bindsym $mod+n exec xterm -e iwctl
 ```
 
 The default config already has `XF86Audio*` lines that use `pactl`. **Delete those** so they
@@ -817,8 +1082,11 @@ don't conflict with the `wpctl` ones above:
 $ sed -i '/XF86Audio.*pactl/d' ~/.config/i3/config
 ```
 
-`nm-applet` is optional. Install it with `sudo emerge --ask gnome-extra/nm-applet`, or remove
-that line. Put any image at `~/Pictures/wallpaper.jpg` for feh.
+> **Wi-Fi tray icon (optional):** there's no `nm-applet` with iwd. If you want a tray icon,
+> `net-wireless/iwgtk` (GURU overlay, enabled in step 26) is a small GTK front end for iwd.
+> Install it and add `exec --no-startup-id iwgtk -i`. Otherwise `Super + n` opens `iwctl`.
+
+Put any image at `~/Pictures/wallpaper.jpg` for feh.
 
 Check the config for errors:
 
@@ -828,7 +1096,7 @@ $ i3 -C -c ~/.config/i3/config
 
 ---
 
-## 20. Install polybar
+## 22. Install polybar
 
 ```bash
 $ echo "x11-misc/polybar i3 ipc network pulseaudio alsa" | sudo tee /etc/portage/package.use/polybar
@@ -838,7 +1106,7 @@ $ sudo emerge --ask x11-misc/polybar
 Find your Wi-Fi interface and battery/AC names (needed for the config):
 
 ```bash
-$ ip link                       # e.g. wlp1s0
+$ iwctl device list             # with iwd this is wlan0
 $ ls /sys/class/power_supply/   # on the 3390: AC and BAT0
 $ ls /sys/class/backlight/      # intel_backlight
 ```
@@ -856,8 +1124,8 @@ $ nano ~/.config/polybar/launch.sh
 pkill -x polybar
 while pgrep -u "$(id -u)" -x polybar >/dev/null; do sleep 0.3; done
 
-# Start the bar
-polybar main 2>&1 | tee -a /tmp/polybar.log &
+# Start the bar (log to tmpfs /tmp, truncated each start)
+polybar main > /tmp/polybar.log 2>&1 &
 ```
 
 ```bash
@@ -919,7 +1187,7 @@ label-urgent-padding = 1
 
 [module/date]
 type = internal/date
-interval = 1
+interval = 5
 date = %a %b %d
 time = %H:%M
 label = %date%  %time%
@@ -939,21 +1207,21 @@ label = %percentage%%
 
 [module/network]
 type = internal/network
-; change to your interface from `ip link`
-interface = wlp1s0
-interval = 3
+; iwd names the interface wlan0
+interface = wlan0
+interval = 5
 label-connected = WIFI %essid% %signal%%
 label-disconnected = WIFI off
 label-disconnected-foreground = ${colors.dim}
 
 [module/cpu]
 type = internal/cpu
-interval = 2
+interval = 3
 label = CPU %percentage:2%%
 
 [module/memory]
 type = internal/memory
-interval = 3
+interval = 5
 label = RAM %percentage_used:2%%
 
 [module/battery]
@@ -961,7 +1229,7 @@ type = internal/battery
 battery = BAT0
 adapter = AC
 full-at = 99
-poll-interval = 5
+poll-interval = 10
 label-charging    = CHG %percentage%%
 label-discharging = BAT %percentage%%
 label-full        = FULL
@@ -972,14 +1240,14 @@ screenchange-reload = true
 
 > Text labels are used so the bar works even if Font Awesome's font name is different on your
 > system. Check the installed font names with `fc-list | grep -i awesome` if you want to add
-> icons.
+> icons. The polling intervals are a bit longer than the defaults to cut idle CPU wake-ups.
 
 Polybar starts automatically from the `exec_always` line in the i3 config. Restart i3 in place
 with **$mod+Shift+r** to reload it.
 
 ---
 
-## 21. Install rofi
+## 23. Install rofi
 
 ```bash
 $ sudo emerge --ask x11-misc/rofi
@@ -1022,7 +1290,68 @@ Keybinds (from the i3 section):
 
 ---
 
-## 22. Install firefox
+## 24. (Optional) XFCE desktop
+
+XFCE is a full, traditional desktop (panel, start menu, file manager, settings GUI). It's
+still light, but it uses roughly **400–550 MB** at idle versus **250–350 MB** for i3, so i3
+stays the default in this guide. You can install XFCE **instead of** i3 (skip steps 21–23) or
+**alongside** it and pick either one in ly at login.
+
+### Install
+
+```bash
+$ sudo emerge --ask xfce-base/xfce4-meta xfce-extra/xfce4-pulseaudio-plugin xfce-extra/xfce4-whiskermenu-plugin xfce-extra/xfce4-notifyd
+```
+
+- **xfce4-meta** – the core desktop: xfwm4, panel, Thunar, settings, session manager
+- **xfce4-pulseaudio-plugin** – volume control in the panel (works with PipeWire)
+- **xfce4-whiskermenu-plugin** – a better start menu
+- **xfce4-notifyd** – notifications (don't also run dunst in XFCE)
+
+If you skipped step 20's tools, also install a terminal: `sudo emerge --ask x11-terms/xterm`
+(or `x11-terms/xfce4-terminal` for a nicer one that uses a bit more memory).
+
+### Session
+
+Installing XFCE puts `xfce.desktop` in `/usr/share/xsessions/`, so **Xfce Session** shows up in
+ly's session list (step 26). To try it right now from a text console instead:
+
+```bash
+$ echo "exec startxfce4" > ~/.xinitrc
+$ startx
+```
+
+### Audio
+
+Gentoo's PipeWire normally starts itself in XFCE through XDG autostart. Check with:
+
+```bash
+$ wpctl status
+```
+
+If it isn't running, open **Settings → Session and Startup → Application Autostart → Add** and
+add the command `gentoo-pipewire-launcher restart`.
+
+### Keep it slim and game-friendly
+
+In **Settings → Session and Startup → Application Autostart**, untick anything you don't use
+(e.g. Blueman if you have no Bluetooth devices, the screensaver if you use only `xflock4`).
+
+In **Settings → Window Manager Tweaks → Compositor**:
+
+- Either **untick "Enable display compositing"** (lowest RAM and input lag), or
+- keep it on but make sure **"Display fullscreen overlay windows directly"** is ticked, so
+  fullscreen games bypass the compositor.
+
+### Wi-Fi
+
+XFCE has no built-in iwd applet. Either use `iwctl` in a terminal (step 15), or install
+`net-wireless/iwgtk` from GURU (see the note in step 21) and add `iwgtk -i` to Application
+Autostart for a tray icon.
+
+---
+
+## 25. Install firefox
 
 You have two options:
 
@@ -1058,9 +1387,21 @@ In Firefox, open `about:config` and make sure these are set:
 
 If `vainfo` errors out, add `export LIBVA_DRIVER_NAME=iHD` to `~/.profile`.
 
+### Make Firefox use less RAM
+
+Firefox is usually the biggest thing in memory after a game. In `about:config`:
+
+| Key | Value | Effect |
+|---|---|---|
+| `dom.ipc.processCount` | `4` | fewer content processes |
+| `browser.tabs.unloadOnLowMemory` | `true` | unloads background tabs when RAM is low |
+| `browser.sessionhistory.max_total_viewers` | `0` | doesn't keep old pages in memory for back/forward |
+
+Close Firefox before launching heavier games.
+
 ---
 
-## 23. Install ly
+## 26. Install ly
 
 ly is a small TUI display manager. It's in the **GURU** overlay (the official Gentoo user
 repository), not the main tree.
@@ -1096,12 +1437,12 @@ prompt (agetty) already uses tty2, so turn that one off:
 $ sudo nano /etc/inittab
 ```
 
-Comment out the `c2` line:
+Comment out the `c2` line (`c3`–`c6` are already off from step 16):
 
 ```
 c1:12345:respawn:/sbin/agetty 38400 tty1 linux
 #c2:2345:respawn:/sbin/agetty 38400 tty2 linux
-c3:2345:respawn:/sbin/agetty 38400 tty3 linux
+#c3:2345:respawn:/sbin/agetty 38400 tty3 linux
 ...
 ```
 
@@ -1154,14 +1495,14 @@ $ sudo nano /etc/ly/config.ini
 Useful settings:
 
 ```ini
-animation = matrix        ; or doom, none
+animation = none          ; the matrix/doom animations keep a CPU core busy at the login screen
 clock = %c
 hide_borders = false
 save = true               ; remember last user and session
 ```
 
-ly reads the sessions in `/usr/share/xsessions/`. Installing i3 put `i3.desktop` there, so
-**i3** will show up in the session list.
+ly reads the sessions in `/usr/share/xsessions/`. Installing i3 put `i3.desktop` there (and
+XFCE put `xfce.desktop`), so **i3** and/or **Xfce Session** will show up in the session list.
 
 ### Reboot and log in
 
@@ -1169,12 +1510,240 @@ ly reads the sessions in `/usr/share/xsessions/`. Installing i3 put `i3.desktop`
 $ sudo reboot
 ```
 
-Use the arrow keys in ly to pick **i3** as the session, type your password, and you'll land
-in i3 with polybar along the top.
+Use the arrow keys in ly to pick **i3** (or **Xfce Session**) as the session, type your
+password, and you'll land in your desktop.
 
 ---
 
-## 24. Laptop extras
+## 27. Gaming tweaks
+
+Be realistic: the UHD 620 is a low-end iGPU. Indie games, older titles, emulators and lighter
+esports games run well; recent AAA games mostly won't. Everything below is about squeezing out
+as much as the hardware has.
+
+### Vulkan check
+
+The `vulkan` USE flag from step 8 already built Mesa's Intel Vulkan driver (ANV). Check it:
+
+```bash
+$ sudo emerge --ask dev-util/vulkan-tools
+$ vulkaninfo --summary          # should list "Intel(R) UHD Graphics 620 (KBL GT2)"
+```
+
+### GameMode
+
+[GameMode](https://github.com/FeralInteractive/gamemode) switches the CPU to performance mode,
+raises the game's priority, and pauses power saving while a game is running.
+
+```bash
+$ sudo emerge --ask games-util/gamemode
+$ sudo usermod -aG gamemode dakota       # log out and back in after this
+$ gamemoded -t                           # self-test
+```
+
+Use it per game in Steam: **right-click the game → Properties → Launch Options**:
+
+```
+gamemoderun %command%
+```
+
+### MangoHud (FPS / temperature overlay)
+
+```bash
+$ sudo emerge --ask games-util/mangohud
+```
+
+> If it's keyword-masked, run
+> `echo "games-util/mangohud ~amd64" | sudo tee -a /etc/portage/package.accept_keywords/gaming`
+> and try again.
+
+Launch option (combine with GameMode):
+
+```
+gamemoderun mangohud %command%
+```
+
+### Kernel and system limits for Proton
+
+Many Windows games (through Proton) need a lot of memory mappings and file descriptors:
+
+```bash
+$ sudo nano /etc/sysctl.d/99-gaming.conf
+```
+
+```ini
+# Many Proton/DXVK games crash without this (same value SteamOS uses)
+vm.max_map_count = 2147483642
+```
+
+```bash
+$ sudo nano /etc/security/limits.d/99-gaming.conf
+```
+
+```
+# More file descriptors for Wine/Proton esync
+dakota  soft  nofile  524288
+dakota  hard  nofile  524288
+```
+
+**ntsync** (newer, faster Windows-style sync used by recent Proton versions). Load the module
+at boot and let normal users open it:
+
+```bash
+$ echo ntsync | sudo tee /etc/modules-load.d/ntsync.conf
+$ echo 'KERNEL=="ntsync", MODE="0666"' | sudo tee /etc/udev/rules.d/60-ntsync.rules
+$ sudo modprobe ntsync && ls -l /dev/ntsync
+```
+
+### Kernel command line
+
+```bash
+$ sudo nano /etc/default/grub
+```
+
+```bash
+GRUB_CMDLINE_LINUX_DEFAULT="quiet zswap.enabled=0 preempt=full"
+```
+
+- `zswap.enabled=0` – zram is doing compressed swap already (step 16)
+- `preempt=full` – lower latency / smoother frame pacing (gentoo-kernel-bin supports switching
+  this at boot)
+
+> **Optional, trade-off:** adding `mitigations=off` gives a noticeable speed-up on this
+> 8th-gen Intel CPU, but it turns off protection against Spectre/Meltdown-style attacks
+> (including from JavaScript in your browser). Only add it if you understand that risk.
+
+```bash
+$ sudo grub-mkconfig -o /boot/grub/grub.cfg
+```
+
+### CPU on AC power
+
+TLP (step 29) saves battery, but on AC you want full speed. In `/etc/tlp.conf`:
+
+```ini
+CPU_ENERGY_PERF_POLICY_ON_AC=performance
+CPU_BOOST_ON_AC=1
+PLATFORM_PROFILE_ON_AC=performance
+```
+
+Then `sudo rc-service tlp restart`. Play plugged in – the iGPU and CPU share a small power
+budget, and battery mode throttles both.
+
+### Intel GPU and in-game settings
+
+- Don't run a compositor while gaming: i3 in this guide has none; for XFCE, see step 24.
+- Run games at **1280×720** or use **FSR** (Proton: launch option `WINE_FULLSCREEN_FSR=1
+  %command%` with a lower in-game resolution) – it's the biggest single FPS gain on UHD 620.
+- Dual-channel RAM matters a lot for iGPUs. If the laptop has one 16 GB stick, two 8 GB sticks
+  will noticeably raise FPS.
+- Close Firefox and anything else heavy before playing; `ps_mem` (step 16) shows what's using RAM.
+
+### Controllers
+
+Steam (next step) pulls in `games-util/game-device-udev-rules`, which makes Xbox/PlayStation/
+Switch/Steam controllers work without root. Your user is already in the `input` group.
+
+---
+
+## 28. Install Steam
+
+There are two ways. **Option A** is the "Gentoo way" (native, uses less disk and a bit less
+RAM, but builds 32-bit versions of many libraries). **Option B** (Flatpak) avoids all the
+32-bit work, at the cost of a ~1–2 GB runtime download.
+
+### Option A – native Steam from steam-overlay (recommended)
+
+1. Enable the overlay (`eselect-repository` was installed in step 26):
+
+   ```bash
+   $ sudo eselect repository enable steam-overlay
+   $ sudo emerge --sync steam-overlay
+   ```
+
+2. Accept its keywords and the Steam license:
+
+   ```bash
+   $ echo "*/*::steam-overlay ~amd64" | sudo tee /etc/portage/package.accept_keywords/steam
+   $ echo "games-util/steam-launcher ValveSteamLicense" | sudo tee /etc/portage/package.license/steam
+   ```
+
+3. Steam is a 32-bit program, so a lot of libraries (Mesa, Vulkan, PipeWire/libpulse, X11
+   libs, …) need the `abi_x86_32` USE flag. Let Portage work out the list for you, written to
+   its own file so it's easy to review:
+
+   ```bash
+   $ sudo touch /etc/portage/package.use/zz-autounmask
+   $ sudo emerge --ask --autounmask-write=y --autounmask-use=y games-util/steam-meta
+   $ sudo dispatch-conf            # review, then press "u" to accept the new USE flags
+   ```
+
+   > This is the one place where `--autounmask-write` is the right tool – the list of
+   > `abi_x86_32` flags is long and changes over time. Look it over: it should only add
+   > `abi_x86_32` flags (and maybe a keyword or two from the steam-overlay).
+
+4. Install it (this builds the 32-bit libraries – the binhost doesn't have most of them, so
+   expect 30–90 minutes):
+
+   ```bash
+   $ sudo emerge --ask games-util/steam-meta
+   ```
+
+5. Run it:
+
+   ```bash
+   $ steam
+   ```
+
+   The first start downloads the Steam runtime (a few hundred MB). In i3, `Super + g` also
+   starts it.
+
+### Option B – Steam from Flathub
+
+```bash
+$ sudo emerge --ask sys-apps/flatpak games-util/game-device-udev-rules
+$ flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+$ flatpak install --user flathub com.valvesoftware.Steam
+$ flatpak run com.valvesoftware.Steam
+```
+
+To make `steam` (and `Super + g`) work with the Flatpak:
+
+```bash
+$ mkdir -p ~/.local/bin
+$ printf '#!/bin/sh\nexec flatpak run com.valvesoftware.Steam "$@"\n' > ~/.local/bin/steam
+$ chmod +x ~/.local/bin/steam
+$ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.profile
+```
+
+> GameMode and MangoHud installed on the host don't reach inside the Flatpak. Install their
+> Flatpak versions instead (`flatpak search mangohud`, `flatpak search gamemode`), or use
+> Option A.
+
+### Turn on Proton for Windows games
+
+In Steam: **Steam → Settings → Compatibility → Enable Steam Play for all other titles**, and
+pick the newest **Proton** (or **Proton Experimental**). Then use the launch options from
+step 27, e.g.:
+
+```
+gamemoderun mangohud %command%
+```
+
+Check how a game runs before buying it at <https://www.protondb.com/>.
+
+### Steam memory tips
+
+- **Steam → Settings → Interface:** turn off "Enable smooth scrolling" and "Enable GPU
+  accelerated rendering in web views" – the Steam client's web views use a surprising amount
+  of RAM on an iGPU.
+- **Steam → Settings → Downloads:** turn off "Enable Shader Pre-caching" if disk space or
+  background CPU use matters more than first-launch stutter.
+- Start a game, then close the Steam window (it keeps running in the background with less memory).
+
+---
+
+## 29. Laptop extras
 
 ### Battery life
 
@@ -1183,6 +1752,8 @@ $ sudo emerge --ask sys-power/tlp
 $ sudo rc-update add tlp default
 $ sudo rc-service tlp start
 ```
+
+See step 27 for the AC performance settings.
 
 ### Suspend on lid close
 
@@ -1195,13 +1766,16 @@ HandleLidSwitchExternalPower=suspend
 
 ### Bluetooth
 
+Only install this if you use Bluetooth devices – it's another daemon in RAM.
+
 ```bash
 $ sudo emerge --ask net-wireless/bluez net-wireless/blueman
 $ sudo rc-update add bluetooth default
 $ sudo rc-service bluetooth start
 ```
 
-Add `exec --no-startup-id blueman-applet` to your i3 config.
+Add `exec --no-startup-id blueman-applet` to your i3 config (XFCE autostarts it). Bluetooth
+controllers (Xbox, DualShock/DualSense) pair with `bluetoothctl` or Blueman.
 
 ### Screen rotation (2-in-1 tablet mode)
 
@@ -1217,33 +1791,48 @@ Map the touchscreen to the rotated screen with `xinput map-to-output <touchscree
 
 ---
 
-## 25. Troubleshooting
+## 30. Troubleshooting
 
 | Problem | Fix |
 |---|---|
 | Live CD can't see `/dev/sda` | BIOS **SATA Operation** is still on RAID. Set it to **AHCI**. |
 | Laptop boots straight past GRUB / "no bootable device" | Make sure you ran `grub-install ... --removable` and Secure Boot is **off**. |
-| No Wi-Fi after reboot | Check `linux-firmware` is installed and `rc-service NetworkManager status`. Use `nmtui`. |
+| No Wi-Fi after reboot | Check `linux-firmware` is installed and `rc-service iwd status`. Run `iwctl device list`; if the device shows as off, `iwctl device wlan0 set-property Powered on`. Check `rfkill list` for a hardware block. |
+| Wi-Fi connects but no internet / no DNS | Make sure `EnableNetworkConfiguration=true` is in `/etc/iwd/main.conf`, `net-dns/openresolv` is installed, and `NameResolvingService=resolvconf` is set. Then `sudo rc-service iwd restart` and check `cat /etc/resolv.conf`. |
+| Wi-Fi drops / two things fighting over it | Make sure `wpa_supplicant`, `NetworkManager` and dhcpcd-for-Wi-Fi aren't running: `rc-update show`. |
+| `iwctl` says "Operation not permitted" | Your user must be in `wheel` (or use `sudo iwctl`). |
+| zram not in `swapon --show` | Check `rc-service local status` and that `/etc/local.d/zram.start` is executable. Run it by hand to see errors. |
 | Black screen / ly not showing | Switch to **Ctrl+Alt+F1**, log in, check `rc-service ly status` and `/var/log/Xorg.0.log`. Make sure `c2` is commented in `/etc/inittab`. |
 | ly shows but login drops back to ly | Check `~/.local/share/xorg/Xorg.0.log`. Make sure `x11-apps/xauth` is installed and `i3 -C` passes. |
-| No sound | Run `wpctl status`. Is PipeWire running? Make sure the `gentoo-pipewire-launcher` line is in the i3 config, then log out and back in. |
+| No sound | Run `wpctl status`. Is PipeWire running? Make sure the `gentoo-pipewire-launcher` line is in the i3 config (or XFCE autostart), then log out and back in. |
 | PipeWire/notifications complain about D-Bus | Run `echo $DBUS_SESSION_BUS_ADDRESS` inside i3. If it's empty, create `/usr/share/xsessions/i3-dbus.desktop` with `Exec=dbus-launch --exit-with-session i3`, and pick that session in ly. |
-| Polybar doesn't appear | Run `~/.config/polybar/launch.sh` in a terminal and read the errors. Usually the interface name or a font is wrong. |
+| Polybar doesn't appear | Run `~/.config/polybar/launch.sh` in a terminal and read `/tmp/polybar.log`. Usually the interface name (`wlan0`) or a font is wrong. |
 | Brightness keys don't work | Make sure your user is in the `video` group (`groups`), then log out and back in. |
+| Steam won't start / "missing 32-bit libraries" | Rerun step 28.3 – some library is missing `abi_x86_32`. Run `steam` from a terminal and read the error. |
+| Steam games: black screen or "Vulkan not supported" | `vulkaninfo --summary` must show the Intel GPU. Make sure `media-libs/mesa` and `media-libs/vulkan-loader` have both `vulkan` and `abi_x86_32` (`equery uses media-libs/mesa`). |
+| Proton game crashes on start | Check `sysctl vm.max_map_count` (should be 2147483642) and `ulimit -n` (should be 524288). Try a different Proton version in the game's Properties → Compatibility. |
+| GameMode does nothing | `gamemoded -t` shows what's failing. Make sure you're in the `gamemode` group and polkit is installed. |
 | `emerge` complains about masked/keyworded packages | Add the package with `~amd64` to `/etc/portage/package.accept_keywords/`. |
-| `emerge` wants USE changes | Put the suggested line in a file under `/etc/portage/package.use/`. Don't use `--autounmask-write` blindly. |
+| `emerge` wants USE changes | Put the suggested line in a file under `/etc/portage/package.use/`. Don't use `--autounmask-write` blindly (Steam's 32-bit list in step 28 is the exception). |
 
 ---
 
-## 26. Keeping it updated
+## 31. Keeping it updated
 
 Run this every week or two:
 
 ```bash
-$ sudo emerge --sync
+$ sudo emerge --sync                 # also syncs GURU and steam-overlay
 $ sudo emerge --ask --verbose --update --deep --newuse @world
 $ sudo emerge --ask --depclean
-$ sudo dispatch-conf          # review config file changes
+$ sudo dispatch-conf                 # review config file changes
+```
+
+If you used the Flatpak Steam:
+
+```bash
+$ flatpak update --user
+$ flatpak uninstall --user --unused   # remove old runtimes
 ```
 
 Read the news when Portage tells you there are unread items:
@@ -1253,11 +1842,13 @@ $ eselect news read
 ```
 
 Kernel updates through `gentoo-kernel-bin` automatically rebuild the initramfs and update
-GRUB (thanks to `installkernel[dracut,grub]`). To clean up old kernels:
+GRUB (thanks to `installkernel[dracut,grub]`). To clean up old kernels and downloaded files:
 
 ```bash
-$ sudo emerge --ask --depclean
-$ sudo eclean-kernel -n 2      # needs app-admin/eclean-kernel; keeps the 2 newest
+$ sudo emerge --ask app-admin/eclean-kernel app-portage/gentoolkit
+$ sudo eclean-kernel -n 2      # keeps the 2 newest kernels
+$ sudo eclean-dist --deep      # deletes old source tarballs
+$ sudo eclean-pkg --deep       # deletes old binary packages
 ```
 
 ---
@@ -1266,10 +1857,12 @@ $ sudo eclean-kernel -n 2      # needs app-admin/eclean-kernel; keeps the 2 newe
 
 | Key | Action |
 |---|---|
-| `Super + Enter` | Terminal (alacritty) |
+| `Super + Enter` | Terminal (xterm) |
 | `Super + d` | rofi app launcher |
 | `Super + Tab` | rofi window switcher |
 | `Super + b` | Firefox |
+| `Super + g` | Steam |
+| `Super + n` | Wi-Fi (`iwctl`) |
 | `Super + Shift + q` | Close window |
 | `Super + 1…0` | Switch workspace |
 | `Super + Shift + 1…0` | Move window to workspace |
@@ -1282,6 +1875,8 @@ $ sudo eclean-kernel -n 2      # needs app-admin/eclean-kernel; keeps the 2 newe
 
 References: [Gentoo AMD64 Handbook](https://wiki.gentoo.org/wiki/Handbook:AMD64) ·
 [Binary package guide](https://wiki.gentoo.org/wiki/Binary_package_guide) ·
+[iwd](https://wiki.gentoo.org/wiki/Iwd) · [Zram](https://wiki.gentoo.org/wiki/Zram) ·
+[Steam](https://wiki.gentoo.org/wiki/Steam) · [Xfce](https://wiki.gentoo.org/wiki/Xfce) ·
 [i3](https://wiki.gentoo.org/wiki/I3) · [Polybar](https://github.com/polybar/polybar/wiki) ·
 [Rofi](https://github.com/davatorium/rofi) · [ly](https://github.com/fairyglade/ly) ·
 [PipeWire](https://wiki.gentoo.org/wiki/PipeWire)
