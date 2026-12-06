@@ -191,6 +191,26 @@ Or by hand with wpa_supplicant:
 # ping -c 3 gentoo.org
 ```
 
+> **If Wi-Fi keeps dropping or the IP keeps changing:** recent live CDs start NetworkManager
+> on their own, and running `net-setup` more than once starts extra `wpa_supplicant`
+> copies. They fight over the card, and each reconnect uses a new random MAC address (so the
+> router hands out a new IP and your SSH session dies). Check with
+> `ps -ef | grep -E "wpa_|dhcpcd|NetworkManager"`. To fix it, keep exactly one of each:
+>
+> ```bash
+> # rc-service NetworkManager stop
+> # pkill wpa_supplicant; pkill dhcpcd
+> # ip link set <WIFI_INTERFACE> down
+> # ip link set <WIFI_INTERFACE> address $(ethtool -P <WIFI_INTERFACE> | awk '{print $3}')   # real MAC
+> # ip link set <WIFI_INTERFACE> up
+> # wpa_supplicant -B -i <WIFI_INTERFACE> -c /etc/wpa_supplicant/wpa_supplicant.conf
+> # dhcpcd <WIFI_INTERFACE>
+> # iw dev <WIFI_INTERFACE> set power_save off
+> ```
+>
+> If you're installing over SSH, run the long steps (`@world`, Steam) inside `tmux` so a
+> dropped connection doesn't kill them.
+
 > wpa_supplicant is only used on the live CD. The installed system uses **iwd** instead
 > (set up in [step 15](#15-networking-with-iwd)).
 
@@ -277,10 +297,12 @@ flags set, and it's **multilib** (32-bit libraries can be built), which Steam ne
 # wget $BASE/$STAGE $BASE/$STAGE.asc
 ```
 
-*(Optional)* verify it (the Gentoo release keys are already on the live CD):
+*(Optional)* verify it. The Gentoo release key ships on the live CD, but it isn't in root's
+keyring yet, so import it first (otherwise `gpg` says "Can't check signature: No public key"):
 
 ```bash
-# gpg --verify stage3-*.tar.xz.asc
+# gpg --import /usr/share/openpgp-keys/gentoo-release.asc
+# gpg --verify stage3-*.tar.xz.asc        # look for "Good signature"
 ```
 
 Unpack it. **The flags matter**: they keep file permissions, xattrs and ownership correct.
@@ -409,16 +431,20 @@ Then, in both cases:
 ### Point the binhost at x86-64-v3
 
 The i5-8350U supports AVX2, so it can use the faster **x86-64-v3** binary packages. The stage3
-ships a binhost config. Edit it:
+ships a binhost config pointing at the generic `x86-64` packages. Edit it:
 
 ```bash
-# nano /etc/portage/binrepos.conf/gentoobinhost.conf
+# nano /etc/portage/binrepos.conf/gentoo.conf
 ```
 
+Change `priority` and the end of `sync-uri`, and keep the other lines:
+
 ```ini
-[gentoobinhost]
+[gentoo]
 priority = 9999
 sync-uri = https://distfiles.gentoo.org/releases/amd64/binpackages/23.0/x86-64-v3/
+location = /var/cache/binhost/gentoo
+verify-signature = true
 ```
 
 Set up the binpkg signing keyring:
@@ -449,8 +475,13 @@ Make sure `default/linux/amd64/23.0/desktop` (**not** the `systemd`, `gnome`/`pl
 
 ```bash
 # emerge --ask --oneshot app-portage/cpuid2cpuflags
-# echo "*/* $(cpuid2cpuflags)" > /etc/portage/package.use/00cpu-flags
+# cpuid2cpuflags > /etc/portage/package.use/00cpu-flags
+# cat /etc/portage/package.use/00cpu-flags
 ```
+
+The file should contain exactly one line starting with `*/* CPU_FLAGS_X86:`. (Current
+`cpuid2cpuflags` already prints the `*/*` prefix; older guides that wrap it in
+`echo "*/* $(cpuid2cpuflags)"` end up with a broken `*/* */* …` line.)
 
 ### Update @world
 
@@ -458,8 +489,10 @@ Make sure `default/linux/amd64/23.0/desktop` (**not** the `systemd`, `gnome`/`pl
 # emerge --ask --verbose --update --deep --newuse @world
 ```
 
-With the binhost this usually takes minutes, not hours. Afterwards, clean out anything the
-trimmed USE flags made unnecessary:
+Most packages come from the binhost, but anything whose USE flags differ from the binhost's
+has to compile. With the step 8 flags that's a few dozen packages (mesa, gtk4, libclc,
+vulkan-loader, libdrm, grub, …) – about **1.5 hours** on the i5-8350U. Afterwards, clean out
+anything the trimmed USE flags made unnecessary:
 
 ```bash
 # emerge --ask --depclean
@@ -486,7 +519,7 @@ Uncomment (or add):
 
 ```
 en_US.UTF-8 UTF-8
-C.UTF8 UTF-8
+C.UTF-8 UTF-8
 ```
 
 ```bash
@@ -572,6 +605,66 @@ Check that a kernel and initramfs landed in `/boot`:
 
 > Want to compile your own later? Swap to `sys-kernel/gentoo-kernel` (same config, built from
 > source), or `sys-kernel/gentoo-sources` for a fully manual `make menuconfig` kernel.
+
+#### *(Optional)* Build `gentoo-kernel` on a faster PC
+
+Compiling `gentoo-kernel` on the 8350U takes about 3 hours. If you have a faster Linux PC on
+the same network, build it there as a binary package and install that on the laptop.
+
+> **Don't bother with distcc for this.** Over Wi-Fi it barely helps: the laptop still has to
+> preprocess every file itself, and in testing it managed ~105 objects/min – about the same as
+> building locally.
+
+What works is a **container made from the laptop's own system**, so the compiler and binutils
+are identical:
+
+1. Turn off the debug build (it's on by default and makes the build much bigger and slower):
+
+   ```bash
+   # echo "sys-kernel/gentoo-kernel -debug" > /etc/portage/package.use/kernel
+   # emerge --fetchonly sys-kernel/gentoo-kernel     # download the sources
+   ```
+
+2. Copy the laptop's root filesystem and distfiles to the PC (from the live CD, with the
+   chroot's `/proc`, `/sys`, `/dev` mounts excluded), and import it as a Docker/Podman image:
+
+   ```bash
+   # on the laptop (live CD, outside the chroot)
+   tar -C /mnt/gentoo --exclude=./proc --exclude=./sys --exclude=./dev --exclude=./run \
+       --exclude=./var/cache/distfiles -cf - . | zstd -T0 | ssh you@pc 'cat > rootfs.tar.zst'
+   # on the PC
+   zstd -dc rootfs.tar.zst | docker import - laptop-build
+   ```
+
+3. Build it on the PC. Use `-march=skylake` (the 8350U's architecture) – **not** `-march=native`,
+   which would target the PC's CPU and give you a kernel that may not boot on the laptop:
+
+   ```bash
+   docker run --rm -v $PWD/distfiles:/var/cache/distfiles -v $PWD/pkgs:/var/cache/binpkgs \
+     laptop-build bash -c '
+       export CFLAGS="-march=skylake -mtune=skylake -O2 -pipe" CXXFLAGS="$CFLAGS" MAKEOPTS="-j$(nproc)"
+       export FEATURES="-sandbox -usersandbox -ipc-sandbox -network-sandbox -pid-sandbox buildpkg -getbinpkg -binpkg-request-signature"
+       emerge --buildpkgonly --nodeps --usepkg=n sys-kernel/gentoo-kernel'
+   ```
+
+   On a 16-thread PC this took about 30 minutes.
+
+4. Copy `pkgs/sys-kernel/gentoo-kernel/*.gpkg.tar` into the laptop's
+   `/var/cache/binpkgs/sys-kernel/gentoo-kernel/` and install it. Your own package isn't
+   signed, so turn off signature checking for this one install, and keep Portage from
+   grabbing the official binhost's build instead:
+
+   ```bash
+   # FEATURES="-binpkg-request-signature" emaint binhost --fix
+   # FEATURES="-binpkg-request-signature" emerge --usepkgonly \
+       --getbinpkg-exclude sys-kernel/gentoo-kernel sys-kernel/gentoo-kernel
+   ```
+
+   installkernel then builds the initramfs and updates GRUB as usual.
+
+> Building from source on the laptop itself? Add `--usepkg-exclude sys-kernel/gentoo-kernel
+> --getbinpkg-exclude sys-kernel/gentoo-kernel`, or emerge just installs the binhost's
+> prebuilt copy.
 
 ---
 
@@ -746,7 +839,7 @@ echo 1 > /sys/block/zram0/reset 2>/dev/null
 
 ```bash
 # chmod +x /etc/local.d/zram.start /etc/local.d/zram.stop
-# rc-update add local default
+# rc-update add local default    # already enabled on a fresh stage3 – harmless
 ```
 
 ### sysctl tuning
@@ -805,7 +898,7 @@ A freshly booted i3 desktop from this guide should sit around **250–350 MB** u
 ## 17. Users and sudo
 
 ```bash
-# useradd -m -G users,wheel,audio,video,input,usb,plugdev -s /bin/bash dakota
+# useradd -m -G users,wheel,audio,video,input,usb -s /bin/bash dakota
 # passwd dakota
 ```
 
@@ -843,8 +936,9 @@ Generate the config:
 # grub-mkconfig -o /boot/grub/grub.cfg
 ```
 
-You should see it find `vmlinuz-...-gentoo-dist` and the initramfs. (Microcode is bundled into
-the dracut initramfs automatically.)
+You should see it find `vmlinuz-...-gentoo-dist` and an initrd line listing
+`/boot/intel-uc.img` and the initramfs. GRUB loads the microcode from `intel-uc.img`
+(installed by `intel-microcode`) before the initramfs, so there's nothing else to set up.
 
 ---
 
@@ -884,6 +978,18 @@ $ swapon --show
 
 Do this from your user account with `sudo`.
 
+### Enable GURU
+
+A few packages in this guide (brightnessctl, ly, mangohud) are only in **GURU**, the official
+Gentoo user repository. Enable it first:
+
+```bash
+$ sudo emerge --ask app-eselect/eselect-repository
+$ sudo eselect repository enable guru
+$ sudo emerge --sync guru
+$ sudo mkdir -p /etc/portage/package.accept_keywords
+```
+
 ### Xorg
 
 ```bash
@@ -915,7 +1021,10 @@ On OpenRC, PipeWire runs per user and gets started from the i3 config with
 
 ### Small useful tools
 
+`brightnessctl` comes from GURU and is only keyworded `~amd64`:
+
 ```bash
+$ echo "app-misc/brightnessctl ~amd64" | sudo tee /etc/portage/package.accept_keywords/brightnessctl
 $ sudo emerge --ask x11-terms/xterm media-gfx/feh x11-misc/dunst app-misc/brightnessctl x11-misc/xss-lock x11-misc/i3lock media-gfx/maim x11-misc/xclip x11-themes/papirus-icon-theme
 ```
 
@@ -1032,7 +1141,7 @@ bindsym $mod+Return exec xterm
 
 # Launchers
 bindsym $mod+Tab exec --no-startup-id rofi -show window
-bindsym $mod+b exec firefox
+bindsym $mod+b exec firefox-bin     # use 'firefox' if you build it from source (step 25)
 bindsym $mod+g exec steam
 
 # Gaps / borders
@@ -1083,8 +1192,8 @@ $ sed -i '/XF86Audio.*pactl/d' ~/.config/i3/config
 ```
 
 > **Wi-Fi tray icon (optional):** there's no `nm-applet` with iwd. If you want a tray icon,
-> `net-wireless/iwgtk` (GURU overlay, enabled in step 26) is a small GTK front end for iwd.
-> Install it and add `exec --no-startup-id iwgtk -i`. Otherwise `Super + n` opens `iwctl`.
+> `net-wireless/iwgtk` (main tree, keyworded `~amd64`) is a small GTK front end for iwd.
+> Keyword it in `/etc/portage/package.accept_keywords/`, install it, and add `exec --no-startup-id iwgtk -i`. Otherwise `Super + n` opens `iwctl`.
 
 Put any image at `~/Pictures/wallpaper.jpg` for feh.
 
@@ -1099,7 +1208,7 @@ $ i3 -C -c ~/.config/i3/config
 ## 22. Install polybar
 
 ```bash
-$ echo "x11-misc/polybar i3 ipc network pulseaudio alsa" | sudo tee /etc/portage/package.use/polybar
+$ echo "x11-misc/polybar i3wm ipc network pulseaudio alsa" | sudo tee /etc/portage/package.use/polybar
 $ sudo emerge --ask x11-misc/polybar
 ```
 
@@ -1346,7 +1455,7 @@ In **Settings → Window Manager Tweaks → Compositor**:
 ### Wi-Fi
 
 XFCE has no built-in iwd applet. Either use `iwctl` in a terminal (step 15), or install
-`net-wireless/iwgtk` from GURU (see the note in step 21) and add `iwgtk -i` to Application
+`net-wireless/iwgtk` (`~amd64`, see the note in step 21) and add `iwgtk -i` to Application
 Autostart for a tray icon.
 
 ---
@@ -1369,7 +1478,9 @@ Building from source on the 8350U takes **1–3+ hours**, and the laptop will ge
 $ sudo emerge --ask www-client/firefox
 ```
 
-The command is `firefox` either way, and `Super + b` opens it.
+The commands differ: `firefox-bin` installs as **`firefox-bin`**, the source build as
+`firefox`. The i3 config in step 21 binds `Super + b` to `firefox-bin`; change it if you pick
+Option B.
 
 ### Hardware video decoding (saves a lot of battery on YouTube)
 
@@ -1403,29 +1514,28 @@ Close Firefox before launching heavier games.
 
 ## 26. Install ly
 
-ly is a small TUI display manager. It's in the **GURU** overlay (the official Gentoo user
-repository), not the main tree.
-
-### Enable GURU
-
-```bash
-$ sudo emerge --ask app-eselect/eselect-repository
-$ sudo eselect repository enable guru
-$ sudo emerge --sync guru
-```
+ly is a small TUI display manager. It's in the **GURU** overlay (enabled in step 20), not the
+main tree.
 
 ### Install ly
 
-GURU packages are usually only keyworded `~amd64` (testing), so unmask it:
+ly is written in Zig. Without help, Portage builds Zig itself from source (which also needs
+LLVM – hours of compiling). Install the prebuilt `zig-bin` first; ly's build accepts it:
 
 ```bash
-$ sudo mkdir -p /etc/portage/package.accept_keywords
+$ sudo emerge --ask --oneshot dev-lang/zig-bin:0.16
+```
+
+GURU packages are usually only keyworded `~amd64` (testing), so unmask ly:
+
+```bash
 $ echo "x11-misc/ly ~amd64" | sudo tee /etc/portage/package.accept_keywords/ly
 $ sudo emerge --ask x11-misc/ly
 ```
 
-> If emerge says ly needs more `~amd64` packages (for example `dev-lang/zig`, which it's built
-> with), add them to that same file the same way. Run `emerge --search ly` or check
+> Portage picks the newest ly that works with stable Zig (1.4.x with `zig-bin:0.16` at the
+> time of writing). ly 1.5 needs Zig 0.17, which is still `~amd64`; if you want it, also
+> keyword `dev-lang/zig-bin` and install `zig-bin:0.17` instead. Check
 > <https://gpo.zugaina.org/x11-misc/ly> if the package name or category has changed.
 
 ### Give ly its TTY
@@ -1549,13 +1659,13 @@ gamemoderun %command%
 
 ### MangoHud (FPS / temperature overlay)
 
+MangoHud is in GURU (step 20) and only keyworded `~amd64`, along with two of its libraries:
+
 ```bash
+$ printf '%s\n' "games-util/mangohud ~amd64" "media-libs/imgui ~amd64" "media-libs/implot ~amd64" \
+    | sudo tee /etc/portage/package.accept_keywords/gaming
 $ sudo emerge --ask games-util/mangohud
 ```
-
-> If it's keyword-masked, run
-> `echo "games-util/mangohud ~amd64" | sudo tee -a /etc/portage/package.accept_keywords/gaming`
-> and try again.
 
 Launch option (combine with GameMode):
 
@@ -1590,6 +1700,7 @@ dakota  hard  nofile  524288
 at boot and let normal users open it:
 
 ```bash
+$ sudo mkdir -p /etc/modules-load.d /etc/udev/rules.d     # neither exists on a fresh install
 $ echo ntsync | sudo tee /etc/modules-load.d/ntsync.conf
 $ echo 'KERNEL=="ntsync", MODE="0666"' | sudo tee /etc/udev/rules.d/60-ntsync.rules
 $ sudo modprobe ntsync && ls -l /dev/ntsync
@@ -1619,7 +1730,7 @@ $ sudo grub-mkconfig -o /boot/grub/grub.cfg
 
 ### CPU on AC power
 
-TLP (step 29) saves battery, but on AC you want full speed. In `/etc/tlp.conf`:
+TLP (install it from step 29 now – note the `-rdw` flag there) saves battery, but on AC you want full speed. In `/etc/tlp.conf`:
 
 ```ini
 CPU_ENERGY_PERF_POLICY_ON_AC=performance
@@ -1654,7 +1765,7 @@ RAM, but builds 32-bit versions of many libraries). **Option B** (Flatpak) avoid
 
 ### Option A – native Steam from steam-overlay (recommended)
 
-1. Enable the overlay (`eselect-repository` was installed in step 26):
+1. Enable the overlay (`eselect-repository` was installed in step 20):
 
    ```bash
    $ sudo eselect repository enable steam-overlay
@@ -1665,8 +1776,12 @@ RAM, but builds 32-bit versions of many libraries). **Option B** (Flatpak) avoid
 
    ```bash
    $ echo "*/*::steam-overlay ~amd64" | sudo tee /etc/portage/package.accept_keywords/steam
+   $ echo "games-util/game-device-udev-rules ~amd64" | sudo tee -a /etc/portage/package.accept_keywords/steam
    $ echo "games-util/steam-launcher ValveSteamLicense" | sudo tee /etc/portage/package.license/steam
    ```
+
+   (`game-device-udev-rules` comes from the main Gentoo tree, so the `::steam-overlay` line
+   doesn't cover it.)
 
 3. Steam is a 32-bit program, so a lot of libraries (Mesa, Vulkan, PipeWire/libpulse, X11
    libs, …) need the `abi_x86_32` USE flag. Let Portage work out the list for you, written to
@@ -1674,20 +1789,30 @@ RAM, but builds 32-bit versions of many libraries). **Option B** (Flatpak) avoid
 
    ```bash
    $ sudo touch /etc/portage/package.use/zz-autounmask
-   $ sudo emerge --ask --autounmask-write=y --autounmask-use=y games-util/steam-meta
+   $ sudo emerge --ask --autounmask-write=y --autounmask-use=y games-util/steam-launcher
    $ sudo dispatch-conf            # review, then press "u" to accept the new USE flags
+   $ cat /etc/portage/package.use/zz-autounmask
    ```
 
    > This is the one place where `--autounmask-write` is the right tool – the list of
    > `abi_x86_32` flags is long and changes over time. Look it over: it should only add
-   > `abi_x86_32` flags (and maybe a keyword or two from the steam-overlay).
+   > `abi_x86_32` flags (about 20 lines).
+   >
+   > If `zz-autounmask` is still empty afterwards, Portage hit another problem (usually a
+   > missing keyword) and didn't write anything. Fix that first, or copy the
+   > `>=category/package-version abi_x86_32` lines it printed into the file by hand.
 
-4. Install it (this builds the 32-bit libraries – the binhost doesn't have most of them, so
-   expect 30–90 minutes):
+4. Install it. The binhost has no 32-bit builds, so about 24 packages compile (32-bit Mesa,
+   spirv-tools, libdrm, the X11 libraries, …). Expect **about 3.5 hours** on the 8350U –
+   spirv-tools and Mesa (built twice, 64- and 32-bit) take most of it. Run it in `tmux` or
+   overnight, or use Option B if you don't want to wait.
 
    ```bash
-   $ sudo emerge --ask games-util/steam-meta
+   $ sudo emerge --ask games-util/steam-launcher
    ```
+
+   > Older guides use `games-util/steam-meta`. That package no longer exists in the
+   > steam-overlay; `steam-launcher` is the one to install.
 
 5. Run it:
 
@@ -1747,7 +1872,11 @@ Check how a game runs before buying it at <https://www.protondb.com/>.
 
 ### Battery life
 
+TLP's `rdw` USE flag (on by default) pulls in **NetworkManager** and wpa_supplicant, which this
+guide replaced with iwd. Turn it off first:
+
 ```bash
+$ echo "sys-power/tlp -rdw" | sudo tee /etc/portage/package.use/tlp
 $ sudo emerge --ask sys-power/tlp
 $ sudo rc-update add tlp default
 $ sudo rc-service tlp start
@@ -1787,7 +1916,7 @@ $ xrandr --output eDP-1 --rotate left     # normal | left | right | inverted
 
 Map the touchscreen to the rotated screen with `xinput map-to-output <touchscreen-id> eDP-1`
 (find the ID with `xinput list`). For automatic rotation you'll need
-`sys-apps/iio-sensor-proxy` plus a small script. That's out of scope here.
+`gnome-extra/iio-sensor-proxy` (GURU) plus a small script. That's out of scope here.
 
 ---
 
@@ -1800,6 +1929,7 @@ Map the touchscreen to the rotated screen with `xinput map-to-output <touchscree
 | No Wi-Fi after reboot | Check `linux-firmware` is installed and `rc-service iwd status`. Run `iwctl device list`; if the device shows as off, `iwctl device wlan0 set-property Powered on`. Check `rfkill list` for a hardware block. |
 | Wi-Fi connects but no internet / no DNS | Make sure `EnableNetworkConfiguration=true` is in `/etc/iwd/main.conf`, `net-dns/openresolv` is installed, and `NameResolvingService=resolvconf` is set. Then `sudo rc-service iwd restart` and check `cat /etc/resolv.conf`. |
 | Wi-Fi drops / two things fighting over it | Make sure `wpa_supplicant`, `NetworkManager` and dhcpcd-for-Wi-Fi aren't running: `rc-update show`. |
+| NetworkManager or wpa_supplicant got installed again | Something pulled it in as a dependency. Find out what with `equery depends net-misc/networkmanager` (TLP's `rdw` flag is the usual culprit, see step 29), turn that USE flag off, rebuild, then `sudo emerge --ask --depclean`. |
 | `iwctl` says "Operation not permitted" | Your user must be in `wheel` (or use `sudo iwctl`). |
 | zram not in `swapon --show` | Check `rc-service local status` and that `/etc/local.d/zram.start` is executable. Run it by hand to see errors. |
 | Black screen / ly not showing | Switch to **Ctrl+Alt+F1**, log in, check `rc-service ly status` and `/var/log/Xorg.0.log`. Make sure `c2` is commented in `/etc/inittab`. |
